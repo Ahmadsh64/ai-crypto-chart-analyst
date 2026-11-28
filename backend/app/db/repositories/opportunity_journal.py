@@ -25,6 +25,9 @@ from app.scanner.models import MarketOpportunity
 
 logger = get_logger(__name__)
 
+# INSUFFICIENT_DATA is terminal only for permanent structural defects
+# (missing frozen levels / unusable snapshot). Temporary candle gaps must
+# keep outcome OPEN (SMC-C.1.12) — they never land here as non-terminal.
 _TERMINAL = frozenset(
     {
         OutcomeClass.NOT_REACHED.value,
@@ -34,6 +37,7 @@ _TERMINAL = frozenset(
         OutcomeClass.TP1.value,
         OutcomeClass.TP2.value,
         OutcomeClass.TP3.value,
+        OutcomeClass.INSUFFICIENT_DATA.value,
     }
 )
 

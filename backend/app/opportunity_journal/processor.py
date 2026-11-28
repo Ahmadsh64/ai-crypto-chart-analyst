@@ -34,9 +34,12 @@ _lock = asyncio.Lock()
 
 
 async def list_open_opportunity_ids(limit: int = _MAX_PER_CYCLE) -> list[str]:
-    from sqlalchemy import select
+    from sqlalchemy import and_, or_, select
 
-    from app.db.models.opportunity_journal import OpportunityOutcomeState
+    from app.db.models.opportunity_journal import (
+        OpportunityOutcomeSnapshot,
+        OpportunityOutcomeState,
+    )
 
     if not is_persistence_active():
         return []
@@ -44,12 +47,36 @@ async def list_open_opportunity_ids(limit: int = _MAX_PER_CYCLE) -> list[str]:
     if factory is None:
         return []
     async with factory() as session:
-        # SMC-C.1.1: only OPEN path-evaluable journals. Incomplete shells are
-        # created as terminal INSUFFICIENT_DATA and must not consume the batch.
+        # SMC-C.1.1 / C.1.12:
+        # - OPEN non-terminal journals (normal path)
+        # - Legacy stuck non-terminal INSUFFICIENT_DATA that still have frozen
+        #   path levels (temporary candle-gap misclassification) — re-queue
+        #   without rewriting snapshots. Incomplete shells without levels are
+        #   excluded; create-time terminal incompletes stay terminal.
+        path_levels_present = and_(
+            OpportunityOutcomeSnapshot.direction.is_not(None),
+            OpportunityOutcomeSnapshot.entry.is_not(None),
+            OpportunityOutcomeSnapshot.stop_loss.is_not(None),
+            OpportunityOutcomeSnapshot.tp1.is_not(None),
+        )
+        retryable_stuck = and_(
+            OpportunityOutcomeState.outcome == "INSUFFICIENT_DATA",
+            path_levels_present,
+        )
         rows = await session.scalars(
             select(OpportunityOutcomeState.opportunity_id)
+            .join(
+                OpportunityOutcomeSnapshot,
+                OpportunityOutcomeSnapshot.id
+                == OpportunityOutcomeState.snapshot_id,
+            )
             .where(OpportunityOutcomeState.is_terminal.is_(False))
-            .where(OpportunityOutcomeState.outcome == "OPEN")
+            .where(
+                or_(
+                    OpportunityOutcomeState.outcome == "OPEN",
+                    retryable_stuck,
+                )
+            )
             .order_by(OpportunityOutcomeState.updated_at.asc())
             .limit(limit)
         )

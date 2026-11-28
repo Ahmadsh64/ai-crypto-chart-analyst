@@ -109,27 +109,22 @@ def evaluate_ohlcv_path(
     closed.sort(key=lambda c: c.timestamp)
 
     if max_candles_required is not None and len(closed) < max_candles_required and not closed:
+        # Temporary data gap — keep OPEN so auto-process can retry later.
+        # No DATA_GAP event: retries must not spam append-only events.
         return PathEvaluationResult(
-            outcome=OutcomeClass.INSUFFICIENT_DATA,
-            events=[
-                PathEvent(
-                    event_type=OutcomeEventType.DATA_GAP,
-                    event_timestamp=as_of_start,
-                    candle_timestamp=None,
-                    price=None,
-                    metadata={"reason": "no_closed_candles_after_start"},
-                    idempotency_key=_idem(
-                        opportunity_id, OutcomeEventType.DATA_GAP, None
-                    ),
-                )
-            ],
+            outcome=OutcomeClass.OPEN,
+            events=[],
             entry_reached=False,
             entry_timestamp=None,
             exit_timestamp=None,
             exit_price=None,
             mae_mfe=None,
             highest_tp=None,
-            notes=notes + ["No closed candles after start timestamp."],
+            notes=notes
+            + [
+                "Awaiting closed candles after start timestamp.",
+                "retryable_temporary_candle_gap=true",
+            ],
         )
 
     events: list[PathEvent] = []
@@ -421,8 +416,11 @@ def evaluate_ohlcv_path(
                 notes=notes + ["Entry never reached before expiration."],
             )
         if not closed:
+            # Temporary insufficiency (e.g. fresh 4h path with no closed bar yet).
+            # Must remain OPEN / retryable — not INSUFFICIENT_DATA (that class is
+            # reserved for permanent structural defects; see SMC-C.1.12).
             return PathEvaluationResult(
-                outcome=OutcomeClass.INSUFFICIENT_DATA,
+                outcome=OutcomeClass.OPEN,
                 events=events,
                 entry_reached=False,
                 entry_timestamp=None,
@@ -430,7 +428,11 @@ def evaluate_ohlcv_path(
                 exit_price=None,
                 mae_mfe=None,
                 highest_tp=None,
-                notes=notes + ["Insufficient future candles."],
+                notes=notes
+                + [
+                    "Insufficient future candles.",
+                    "retryable_temporary_candle_gap=true",
+                ],
             )
         return PathEvaluationResult(
             outcome=OutcomeClass.OPEN,
