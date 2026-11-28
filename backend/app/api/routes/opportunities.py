@@ -1,10 +1,11 @@
-"""Market Opportunities API (Phase 5.5)."""
+"""Market Opportunities API (Phase 5.5) + Outcome Journal (SMC-B)."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from app.api.schemas.opportunities import (
     OpportunityDetailResponse,
@@ -13,12 +14,29 @@ from app.api.schemas.opportunities import (
     ScanTriggerResponse,
     ScannerStatusResponse,
 )
+from app.api.schemas.opportunity_journal import (
+    JournalBundleResponse,
+    JournalEventResponse,
+    JournalOutcomeResponse,
+    JournalProcessResponse,
+    JournalSnapshotResponse,
+)
 from app.exchanges.types import ExchangeId, MarketType, Timeframe
+from app.opportunity_journal import service as journal_service
 from app.scanner.models import MarketOpportunity, OpportunityStatus
 from app.scanner.service import get_scanner
 from app.scanner.store import get_opportunity_store
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
+
+
+class JournalProcessRequest(BaseModel):
+    """Process journal using server-fetched trusted candles only (SMC-B.1).
+
+    Clients cannot submit OHLCV or outcome classifications.
+    """
+
+    expired: bool = False
 
 
 def _filter_sort(
@@ -130,6 +148,60 @@ async def trigger_scan() -> ScanTriggerResponse:
         else f"Scan {scan.status}"
     )
     return ScanTriggerResponse(scan=scan, message=msg)
+
+
+@router.get("/{opportunity_id}/journal", response_model=JournalBundleResponse)
+async def get_opportunity_journal(opportunity_id: str) -> JournalBundleResponse:
+    """Frozen snapshot + append-only events + derived outcome (hypothetical OHLCV)."""
+    bundle = await journal_service.get_journal(opportunity_id)
+    if bundle is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Journal snapshot not found (persistence disabled or opportunity "
+                "never journaled)."
+            ),
+        )
+    return JournalBundleResponse(
+        snapshot=JournalSnapshotResponse(**bundle["snapshot"]),
+        events=[JournalEventResponse(**e) for e in bundle["events"]],
+        outcome=(
+            JournalOutcomeResponse(**bundle["outcome"])
+            if bundle.get("outcome")
+            else None
+        ),
+        disclaimer=bundle["disclaimer"],
+    )
+
+
+@router.post(
+    "/{opportunity_id}/journal/process-candles",
+    response_model=JournalProcessResponse,
+)
+async def process_opportunity_journal_candles(
+    opportunity_id: str,
+    body: JournalProcessRequest | None = None,
+) -> JournalProcessResponse:
+    """
+    Idempotently evaluate trusted exchange candles against the frozen snapshot.
+
+    Candle OHLC is fetched server-side from Binance/Bybit using the snapshot
+    identity. Clients cannot submit candles or outcome classifications.
+    """
+    req = body or JournalProcessRequest()
+    result = await journal_service.process_from_exchange(
+        opportunity_id, expired=req.expired
+    )
+    outcome = result.get("outcome")
+    snapshot = result.get("snapshot")
+    return JournalProcessResponse(
+        success=bool(result.get("success")),
+        persisted=bool(result.get("persisted")),
+        reason=str(result.get("reason") or ""),
+        events_inserted=int(result.get("events_inserted") or 0),
+        outcome=JournalOutcomeResponse(**outcome) if outcome else None,
+        snapshot=JournalSnapshotResponse(**snapshot) if snapshot else None,
+    )
 
 
 @router.get("/{opportunity_id}", response_model=OpportunityDetailResponse)

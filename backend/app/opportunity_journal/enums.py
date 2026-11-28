@@ -1,0 +1,36 @@
+"""Outcome journal enums (SMC-B). Separate from scanner OpportunityStatus."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+
+class OutcomeClass(str, Enum):
+    NOT_REACHED = "NOT_REACHED"
+    INVALID_BEFORE_ENTRY = "INVALID_BEFORE_ENTRY"
+    AMBIGUOUS = "AMBIGUOUS"
+    STOP_LOSS = "STOP_LOSS"
+    TP1 = "TP1"
+    TP2 = "TP2"
+    TP3 = "TP3"
+    OPEN = "OPEN"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class OutcomeEventType(str, Enum):
+    OPPORTUNITY_CREATED = "OPPORTUNITY_CREATED"
+    CONFIRMATION_ESTABLISHED = "CONFIRMATION_ESTABLISHED"
+    ENTRY_ZONE_TOUCHED = "ENTRY_ZONE_TOUCHED"
+    HYPOTHETICAL_ENTRY = "HYPOTHETICAL_ENTRY"
+    SL_TOUCHED = "SL_TOUCHED"
+    TP1_TOUCHED = "TP1_TOUCHED"
+    TP2_TOUCHED = "TP2_TOUCHED"
+    TP3_TOUCHED = "TP3_TOUCHED"
+    STRUCTURAL_INVALIDATION = "STRUCTURAL_INVALIDATION"
+    EXPIRATION = "EXPIRATION"
+    DATA_GAP = "DATA_GAP"
+
+
+class OutcomeSource(str, Enum):
+    OHLCV_RECONSTRUCTION = "OHLCV_RECONSTRUCTION"
+    EXCHANGE_FILL = "EXCHANGE_FILL"  # reserved — not used unless fills are wired

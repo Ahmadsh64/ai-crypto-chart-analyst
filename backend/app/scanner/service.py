@@ -272,6 +272,42 @@ class MarketOpportunityScanner:
                         "Scanner persistence skipped/soft-failed: %s",
                         persist_result.get("reason"),
                     )
+                # SMC-B/B.1: immutable outcome snapshots + bounded auto-process.
+                try:
+                    from app.db.repositories.opportunity_journal import (
+                        persist_snapshots_for_opportunities,
+                    )
+                    from app.opportunity_journal.metrics import get_journal_metrics
+                    from app.opportunity_journal.processor import process_open_journals
+
+                    journal_result = await persist_snapshots_for_opportunities(
+                        opportunities
+                    )
+                    if not journal_result.get("persisted"):
+                        logger.warning(
+                            "journal_snapshot_persist_soft_fail reason=%s created=%s",
+                            journal_result.get("reason"),
+                            journal_result.get("created"),
+                        )
+                    else:
+                        # Non-blocking relative to scan completion: still awaited
+                        # but bounded and soft-failing so scan summary is retained.
+                        try:
+                            await process_open_journals(trigger=f"post_scan:{trigger}")
+                        except Exception as proc_exc:  # noqa: BLE001
+                            get_journal_metrics().inc(
+                                "journal_unexpected_error",
+                                detail=type(proc_exc).__name__,
+                            )
+                            logger.warning(
+                                "journal_auto_process_soft_fail err=%s",
+                                type(proc_exc).__name__,
+                            )
+                except Exception as journal_exc:  # noqa: BLE001
+                    logger.warning(
+                        "journal_snapshot_soft_error err=%s",
+                        type(journal_exc).__name__,
+                    )
             except Exception as persist_exc:  # noqa: BLE001
                 logger.warning(
                     "Scanner persistence soft-error (in-memory retained): %s",
