@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
@@ -122,10 +122,21 @@ async def list_opportunities(
     actionable_total = sum(
         1 for o in filtered if o.actionable and o.status == OpportunityStatus.READY
     )
+    status_payload = store.status()
+    data_age_seconds: float | None = None
+    if status_payload.last_successful_scan_at is not None:
+        data_age_seconds = max(
+            0.0,
+            (
+                datetime.now(timezone.utc) - status_payload.last_successful_scan_at
+            ).total_seconds(),
+        )
     return OpportunityListResponse(
         opportunities=page,
         total=len(filtered),
         actionable_total=actionable_total,
+        data_age_seconds=data_age_seconds,
+        scanner_state=status_payload.state,
     )
 
 
@@ -141,12 +152,19 @@ async def scan_history() -> ScanHistoryResponse:
 
 @router.post("/scan", response_model=ScanTriggerResponse)
 async def trigger_scan() -> ScanTriggerResponse:
-    scan = await get_scanner().run_scan(trigger="manual")
-    msg = (
-        "Scan skipped — already running"
-        if scan.status == "skipped"
-        else f"Scan {scan.status}"
-    )
+    """
+    Accept a scan request and return immediately.
+
+    Full market analysis continues in the background. Clients should poll
+    GET /opportunities and GET /opportunities/status for progressive results.
+    """
+    scan = get_scanner().request_scan(trigger="manual")
+    if scan.status == "skipped":
+        msg = "Scan skipped — already running"
+    elif scan.status == "running":
+        msg = "Scan started in background"
+    else:
+        msg = f"Scan {scan.status}"
     return ScanTriggerResponse(scan=scan, message=msg)
 
 

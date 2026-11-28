@@ -23,4 +23,10 @@ def test_health() -> None:
     assert data["service"]
     assert data["version"]
     assert isinstance(data["components"], list)
-    assert any(c["name"] == "api" for c in data["components"])
+    names = {c["name"] for c in data["components"]}
+    assert "api" in names
+    assert "binance" in names
+    assert "bybit" in names
+    assert "scanner" in names
+    assert "data_freshness" in names
+    assert "database" in names

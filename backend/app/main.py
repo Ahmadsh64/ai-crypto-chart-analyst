@@ -36,15 +36,22 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Application startup / shutdown hooks."""
+    """Application startup / shutdown hooks.
+
+    Keep pre-yield work light so Render health checks and first requests are not
+    blocked by database connect or a full market scan.
+    """
+    import asyncio
+
     settings = get_settings()
     configure_logging("DEBUG" if settings.debug else "INFO")
     logger.info(
-        "Starting %s v%s [%s] auth_enabled=%s",
+        "Starting %s v%s [%s] auth_enabled=%s persistence_enabled=%s",
         settings.app_name,
         __version__,
         settings.environment,
         settings.auth_enabled,
+        settings.persistence_enabled,
     )
     if settings.auth_enabled and (
         not settings.supabase_url.strip()
@@ -55,14 +62,27 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             "AUTH_ENABLED=true but SUPABASE_URL, SUPABASE_ANON_KEY, or AUTH_ALLOWED_EMAILS is missing"
         )
     await get_stream_manager().start()
-    # Optional Supabase persistence — never blocks startup when disabled/unavailable
-    try:
-        from app.db.session import init_db
 
-        await init_db(settings)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Persistence init skipped: %s", exc)
-    # Phase 5.5 scanner — background market opportunity scans (deterministic only)
+    async def _bg_init_db() -> None:
+        try:
+            from app.db.session import init_db
+
+            ok = await asyncio.wait_for(init_db(settings), timeout=8.0)
+            if ok:
+                logger.info("Background DB init completed")
+            elif settings.persistence_enabled:
+                logger.warning(
+                    "Background DB init did not confirm connectivity "
+                    "(persistence remains soft-fail)"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Persistence init skipped: %s", exc)
+
+    # Never await DB init before yield — free-tier cold starts + Supabase SSL
+    # must not delay the first /health response.
+    asyncio.create_task(_bg_init_db(), name="bg-init-db")
+
+    # Scanner starts idle; first scan is delayed inside the loop so health can pass.
     try:
         from app.scanner.service import get_scanner
 
@@ -105,9 +125,10 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if docs_on else None,
     )
 
+    cors_origins = settings.cors_origin_list
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -172,12 +193,21 @@ def create_app() -> FastAPI:
             return await http_exception_handler(request, exc)
 
         logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+        # Explicit CORS on app-generated errors (middleware also applies; keep belt+suspenders
+        # for clients that surface opaque network/CORS failures during partial outages).
+        headers: dict[str, str] = {}
+        origin = request.headers.get("origin")
+        if origin and origin in cors_origins:
+            headers["Access-Control-Allow-Origin"] = origin
+            headers["Access-Control-Allow-Credentials"] = "true"
+            headers["Vary"] = "Origin"
         return JSONResponse(
             status_code=500,
             content={
                 "detail": "Internal server error",
                 "path": str(request.url.path),
             },
+            headers=headers,
         )
 
     @application.get("/")

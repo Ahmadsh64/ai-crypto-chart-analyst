@@ -46,6 +46,7 @@ import type {
   AnalysisHistoryListParams,
   AnalysisHistoryListResponse,
   AnalysisHistoryDetail,
+  OpportunityDetailResponse,
   OpportunityListResponse,
   OpportunityStatus,
   ScannerStatusResponse,
@@ -59,6 +60,9 @@ import { getAccessToken } from "@/lib/supabase/client";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
+/** Default REST timeout — prevents hung UI when the API is cold or unreachable. */
+export const DEFAULT_API_TIMEOUT_MS = 15_000;
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -66,6 +70,13 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = "ApiError";
+  }
+}
+
+export class ApiTimeoutError extends ApiError {
+  constructor(message = "Request timed out") {
+    super(message, 408);
+    this.name = "ApiTimeoutError";
   }
 }
 
@@ -102,25 +113,65 @@ async function buildHeaders(
   return headers;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: await buildHeaders(init?.headers),
-    cache: "no-store",
-  });
+type RequestOptions = RequestInit & { timeoutMs?: number };
 
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      const body = (await response.json()) as { detail?: unknown };
-      detail = formatApiDetail(body.detail, response.statusText);
-    } catch {
-      /* ignore */
+function mergeAbortSignals(
+  timeoutMs: number,
+  userSignal?: AbortSignal | null,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onUserAbort = () => controller.abort();
+  if (userSignal) {
+    if (userSignal.aborted) {
+      controller.abort();
+    } else {
+      userSignal.addEventListener("abort", onUserAbort, { once: true });
     }
-    throw new ApiError(detail, response.status);
   }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener("abort", onUserAbort);
+    },
+  };
+}
 
-  return response.json() as Promise<T>;
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const timeoutMs = init?.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const { timeoutMs: _ignoredTimeout, signal: _ignoredSignal, ...fetchInit } =
+    init ?? {};
+  const { signal, cleanup } = mergeAbortSignals(timeoutMs, init?.signal);
+  try {
+    const response = await fetch(`${API_URL}${path}`, {
+      ...fetchInit,
+      headers: await buildHeaders(init?.headers),
+      cache: "no-store",
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = (await response.json()) as { detail?: unknown };
+        detail = formatApiDetail(body.detail, response.statusText);
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(detail, response.status);
+    }
+
+    return response.json() as Promise<T>;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      if (init?.signal?.aborted) throw err;
+      throw new ApiTimeoutError(`Request timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    cleanup();
+  }
 }
 
 function qs(params: Record<string, string | number | undefined>): string {
@@ -824,4 +875,10 @@ export const api = {
       method: "POST",
       signal,
     }),
+
+  opportunityById: (opportunityId: string, signal?: AbortSignal) =>
+    request<OpportunityDetailResponse>(
+      `/api/v1/opportunities/${encodeURIComponent(opportunityId)}`,
+      { signal },
+    ),
 };

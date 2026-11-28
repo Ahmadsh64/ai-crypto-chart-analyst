@@ -28,6 +28,9 @@ services:
       - key: HOST
         value: 0.0.0.0
       # Set these in the Render dashboard (sync: false = secret / manual):
+      # CORS_ORIGINS must include exact frontend origin(s), e.g.:
+      # https://ai-crypto-chart-analyst.vercel.app
+      # Never use "*" with credentials.
       - key: CORS_ORIGINS
         sync: false
       - key: DATABASE_URL

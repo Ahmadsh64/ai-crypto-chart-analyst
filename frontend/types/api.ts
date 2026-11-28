@@ -635,6 +635,12 @@ export interface TradePlanEntry {
   timeframe: string;
   entry_explanation: string;
   price_inside_zone: boolean;
+  signal_candle_open_time?: string | null;
+  signal_candle_close_time?: string | null;
+  source_candle_open_time?: string | null;
+  source_candle_close_time?: string | null;
+  structure_candle_open_time?: string | null;
+  structure_candle_close_time?: string | null;
 }
 
 export interface TradePlanStopLoss {
@@ -744,6 +750,7 @@ export type SetupLifecycle =
   | "setup_detected"
   | "awaiting_confirmation"
   | "entry_confirmed"
+  | "blocked"
   | "invalidated"
   | "expired";
 
@@ -764,6 +771,9 @@ export interface DecisionEntryConfirmation {
   explanation: string;
   evidence_ids?: string[];
   blocking_reasons?: string[];
+  entry_confirmation_time?: string | null;
+  confirmation_candle_open_time?: string | null;
+  confirmation_candle_close_time?: string | null;
 }
 
 export interface DecisionDataQuality {
@@ -1884,16 +1894,27 @@ export interface MarketOpportunity {
   decision_id?: string | null;
   trade_plan_id?: string | null;
   lifecycle?: string | null;
+  /** Distinguishes BLOCKED eligibility from WAITING_CONFIRMATION without new status enum. */
+  status_reason_code?: string | null;
   rank_score: number;
   rank_explanation: string;
   actionable: boolean;
   planned_not_fills_note: string;
+  /** Scanner overlay metadata (setup/confirm TF, fingerprint). Never invent. */
+  metadata?: Record<string, unknown>;
+}
+
+export interface OpportunityDetailResponse {
+  opportunity: MarketOpportunity;
+  disclaimer: string;
 }
 
 export interface OpportunityListResponse {
   opportunities: MarketOpportunity[];
   total: number;
   actionable_total: number;
+  data_age_seconds?: number | null;
+  scanner_state?: string | null;
   disclaimer: string;
 }
 

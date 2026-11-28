@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { format } from "date-fns";
 import { RefreshCw, Target } from "lucide-react";
-import { api, ApiError } from "@/services/api";
+import { api, ApiError, ApiTimeoutError } from "@/services/api";
 import type {
   ExchangeId,
   MarketOpportunity,
@@ -30,6 +30,13 @@ function fmtTs(value?: string | null): string {
   } catch {
     return "—";
   }
+}
+
+function fmtAgeSeconds(age?: number | null): string {
+  if (age == null || Number.isNaN(age)) return "—";
+  if (age < 60) return `${Math.round(age)}s ago`;
+  if (age < 3600) return `${Math.round(age / 60)}m ago`;
+  return `${Math.round(age / 3600)}h ago`;
 }
 
 function Level({
@@ -65,13 +72,22 @@ export function MarketOpportunitiesDashboard() {
   const [direction, setDirection] = useState<"" | "LONG" | "SHORT">("");
   const [oppStatus, setOppStatus] = useState<OpportunityStatus | "">("");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sort, setSort] = useState<"rank" | "confluence" | "freshness" | "entry_distance">(
     "rank",
   );
   const [actionableOnly, setActionableOnly] = useState(false);
+  const [dataAgeSeconds, setDataAgeSeconds] = useState<number | null>(null);
+  const loadSeq = useRef(0);
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(id);
+  }, [search]);
 
   const load = useCallback(async () => {
-    setError(null);
+    const seq = ++loadSeq.current;
+    // Do not clear the list on refresh — preserve last valid results during outages.
     try {
       const [list, st] = await Promise.all([
         api.opportunities({
@@ -79,21 +95,33 @@ export function MarketOpportunitiesDashboard() {
           marketType: marketType || undefined,
           direction: direction || undefined,
           status: oppStatus || undefined,
-          search: search || undefined,
+          search: debouncedSearch || undefined,
           actionableOnly,
           sort,
           limit: 100,
         }),
         api.opportunitiesStatus(),
       ]);
+      if (seq !== loadSeq.current) return;
       setOpportunities(list.opportunities);
       setStatus(st.status);
+      setDataAgeSeconds(
+        typeof list.data_age_seconds === "number" ? list.data_age_seconds : null,
+      );
+      setError(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load opportunities");
+      if (seq !== loadSeq.current) return;
+      const message =
+        err instanceof ApiTimeoutError
+          ? "API timed out — showing last valid results"
+          : err instanceof ApiError
+            ? err.message
+            : "Failed to load opportunities";
+      setError(message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [exchange, marketType, direction, oppStatus, search, actionableOnly, sort]);
+  }, [exchange, marketType, direction, oppStatus, debouncedSearch, actionableOnly, sort]);
 
   useEffect(() => {
     void load();
@@ -101,11 +129,21 @@ export function MarketOpportunitiesDashboard() {
     return () => clearInterval(id);
   }, [load]);
 
+  // While a background scan runs, poll more frequently for incremental results.
+  useEffect(() => {
+    if (status?.state !== "scanning" && !scanning) return;
+    const id = setInterval(() => void load(), 5_000);
+    return () => clearInterval(id);
+  }, [status?.state, scanning, load]);
+
   const refreshScan = async () => {
     setScanning(true);
     setError(null);
     try {
-      await api.opportunitiesScan();
+      const trigger = await api.opportunitiesScan();
+      if (trigger.scan?.status === "skipped") {
+        setError(trigger.message || "Scan already running");
+      }
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Scan failed");
@@ -164,6 +202,15 @@ export function MarketOpportunitiesDashboard() {
         />
         <Metric label="Monitored" value={status?.pairs_monitored ?? "—"} />
         <Metric label="Last scan" value={fmtTs(status?.last_successful_scan_at)} />
+        <Metric
+          label="Data age"
+          value={fmtAgeSeconds(dataAgeSeconds)}
+          hint={
+            dataAgeSeconds != null && dataAgeSeconds > 600
+              ? "Cached results — not labeled live"
+              : "Age of last successful scan cache"
+          }
+        />
         <Metric label="Next refresh" value={fmtTs(status?.next_scan_at)} />
         <Metric
           label="Scanner"
@@ -345,6 +392,7 @@ function OpportunityCard({
   muted?: boolean;
 }) {
   const href = analyzerHref({
+    opportunityId: o.opportunity_id,
     exchange: o.exchange,
     marketType: o.market_type,
     symbol: o.symbol,

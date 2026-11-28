@@ -21,6 +21,16 @@ class OpportunityStore:
         with self._lock:
             self._opportunities = {o.opportunity_id: o for o in ranked}
 
+    def merge_opportunities(self, items: list[MarketOpportunity]) -> None:
+        """Incrementally upsert opportunities without dropping prior valid results."""
+        if not items:
+            return
+        with self._lock:
+            for item in items:
+                self._opportunities[item.opportunity_id] = item
+            ranked = sort_opportunities(list(self._opportunities.values()))
+            self._opportunities = {o.opportunity_id: o for o in ranked}
+
     def list_opportunities(self) -> list[MarketOpportunity]:
         with self._lock:
             return list(self._opportunities.values())

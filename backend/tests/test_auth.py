@@ -432,13 +432,12 @@ def test_scanner_authenticated_accepted(
     from app.scanner.models import ScanRunSummary
 
     class _StubScanner:
-        async def run_scan(self, *, trigger: str = "manual") -> ScanRunSummary:
+        def request_scan(self, *, trigger: str = "manual") -> ScanRunSummary:
             now = datetime.now(timezone.utc)
             return ScanRunSummary(
                 scan_id="scan_test",
                 started_at=now,
-                finished_at=now,
-                status="completed",
+                status="running",
                 opportunities_found=0,
                 errors=[],
             )

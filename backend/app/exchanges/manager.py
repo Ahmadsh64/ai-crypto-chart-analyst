@@ -1,5 +1,6 @@
 """Exchange registry / facade."""
 
+import asyncio
 from datetime import datetime
 
 import httpx
@@ -67,6 +68,30 @@ class ExchangeManager:
         for exchange_id, adapter in self._exchanges.items():
             results[exchange_id] = await adapter.ping()
         return results
+
+    async def ping_all_fast(
+        self,
+        *,
+        timeout_seconds: float = 2.0,
+    ) -> dict[ExchangeId, bool]:
+        """
+        Parallel exchange reachability for health checks.
+
+        Bounds each ping so a slow/unreachable exchange cannot stall the API
+        or Render health probes (full ping_all can take tens of seconds).
+        """
+
+        async def _one(exchange_id: ExchangeId, adapter: BaseExchange) -> tuple[ExchangeId, bool]:
+            try:
+                ok = await asyncio.wait_for(adapter.ping(), timeout=timeout_seconds)
+                return exchange_id, bool(ok)
+            except Exception:  # noqa: BLE001 — health must never raise
+                return exchange_id, False
+
+        pairs = await asyncio.gather(
+            *[_one(eid, adapter) for eid, adapter in self._exchanges.items()]
+        )
+        return dict(pairs)
 
     async def list_markets(
         self,

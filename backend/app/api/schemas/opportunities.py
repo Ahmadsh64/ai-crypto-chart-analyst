@@ -20,6 +20,9 @@ class OpportunityListResponse(BaseModel):
     opportunities: list[MarketOpportunity]
     total: int
     actionable_total: int
+    # Age of the in-memory cache relative to last successful scan (seconds), if known.
+    data_age_seconds: float | None = None
+    scanner_state: str | None = None
     disclaimer: str = (
         "Analysis only — opportunities are not executed trades and do not guarantee profit."
     )

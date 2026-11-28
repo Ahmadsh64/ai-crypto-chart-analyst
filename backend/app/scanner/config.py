@@ -18,6 +18,8 @@ class ScannerConfig(BaseModel):
     min_quote_volume_24h: float = Field(default=500_000.0, ge=0.0)
     ohlcv_cache_ttl_seconds: float = Field(default=90.0, ge=15.0, le=600.0)
     ticker_prefetch: bool = True
+    # Delay first scheduled scan so cold-start health probes can succeed first.
+    startup_delay_seconds: float = Field(default=15.0, ge=0.0, le=120.0)
     # Manual/API-triggered scans preferred on boot; scheduler still starts idle loop.
     auto_start: bool = True
     default_exchanges: list[ExchangeId] = Field(
